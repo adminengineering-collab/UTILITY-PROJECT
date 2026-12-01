@@ -19,6 +19,7 @@ import {
   fetchCentralData,
   saveCentralDataToServer,
   saveCentralConfigToServer,
+  refreshCentralFromServer,
   resetCentralDataOnServer,
 } from './utils/centralSyncClient';
 import { Filter, RotateCcw, CheckCircle, Radio, Calendar, X } from 'lucide-react';
@@ -71,6 +72,16 @@ export default function App() {
   const [poPrices, setPoPrices] = useState<Record<string, { wp: number; ck: number; dp: number }>>(() => {
     try {
       const saved = localStorage.getItem('taco_boiler_po_prices_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  const [avgPrices, setAvgPrices] = useState<Record<string, { ck: number; wp: number; dp: number; kp: number }>>(() => {
+    try {
+      const saved = localStorage.getItem('taco_boiler_avg_prices_v1');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore
@@ -136,9 +147,18 @@ export default function App() {
   const [nextSyncCountdown, setNextSyncCountdown] = useState<number>(syncIntervalSeconds);
   const [syncLogs, setSyncLogs] = useState<SyncLogItem[]>([]);
 
-  // Ref to track previous count/total for change notifications
+  // Ref to track previous count/total for change notifications & avoid stale closures
   const prevEntryCountRef = useRef(entries.length);
+  const prevTotalKgRef = useRef(entries.reduce((acc, e) => acc + (e.konsumsi || 0), 0));
+  const prevTotalHargaRef = useRef(entries.reduce((acc, e) => acc + (e.totalHarga || 0), 0));
   const lastServerUpdatedRef = useRef<number>(0);
+  const isSyncingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    prevEntryCountRef.current = entries.length;
+    prevTotalKgRef.current = entries.reduce((acc, e) => acc + (e.konsumsi || 0), 0);
+    prevTotalHargaRef.current = entries.reduce((acc, e) => acc + (e.totalHarga || 0), 0);
+  }, [entries]);
 
   // Initialize from Central Backend Server on mount so all visitors receive identical data
   useEffect(() => {
@@ -157,6 +177,14 @@ export default function App() {
             setPoPrices(central.poPrices);
             try {
               localStorage.setItem('taco_boiler_po_prices_v1', JSON.stringify(central.poPrices));
+            } catch {
+              // ignore
+            }
+          }
+          if (central.avgPrices && Object.keys(central.avgPrices).length > 0) {
+            setAvgPrices(central.avgPrices);
+            try {
+              localStorage.setItem('taco_boiler_avg_prices_v1', JSON.stringify(central.avgPrices));
             } catch {
               // ignore
             }
@@ -437,58 +465,102 @@ export default function App() {
   // REAL-TIME SYNC EXECUTION ENGINE
   const handlePerformSync = useCallback(async (isSilent = false, overrideUrl?: string) => {
     const targetUrl = (overrideUrl || sheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
-    if (!targetUrl) return;
+    if (!targetUrl || isSyncingRef.current) return;
 
+    isSyncingRef.current = true;
     setIsSyncing(true);
     const startTime = Date.now();
     const timeFormatted = new Date().toLocaleTimeString('id-ID');
 
     try {
-      const text = await fetchSpreadsheetContent(targetUrl);
-      const parseResult = parseSpreadsheetText(text);
+      let nextEntries: FuelEntry[] = [];
+      let nextSteam: Record<string, number> = {};
+      let nextPoPrices: Record<string, { wp: number; ck: number; dp: number }> | undefined;
+      let nextAvgPrices: Record<string, { ck: number; wp: number; dp: number; kp: number }> | undefined;
+      let syncedViaServer = false;
 
-      if (parseResult.errors && parseResult.errors.length > 0 && parseResult.entries.length === 0) {
-        throw new Error(parseResult.errors[0]);
+      // Prefer server-side fetch for Google Sheets URLs (no CORS issues, shares state across devices)
+      if (!targetUrl.includes('script.google.com')) {
+        const serverRes = await refreshCentralFromServer(targetUrl);
+        if (serverRes.success && serverRes.entries && serverRes.entries.length > 0) {
+          nextEntries = sanitizeEntries(serverRes.entries);
+          nextSteam = serverRes.steamData || {};
+          nextPoPrices = serverRes.poPrices;
+          nextAvgPrices = serverRes.avgPrices;
+          if (serverRes.lastUpdated) {
+            lastServerUpdatedRef.current = serverRes.lastUpdated;
+          }
+          syncedViaServer = true;
+        }
       }
 
-      if (parseResult.entries.length === 0) {
-        throw new Error('Tidak ada baris data valid yang terbaca dari spreadsheet.');
+      // Fallback or Apps Script direct browser fetch
+      if (!syncedViaServer) {
+        const text = await fetchSpreadsheetContent(targetUrl);
+        const parseResult = parseSpreadsheetText(text);
+
+        if (parseResult.errors && parseResult.errors.length > 0 && parseResult.entries.length === 0) {
+          throw new Error(parseResult.errors[0]);
+        }
+
+        if (parseResult.entries.length === 0) {
+          throw new Error('Tidak ada baris data valid yang terbaca dari spreadsheet.');
+        }
+
+        nextEntries = parseResult.entries;
+        nextSteam = parseResult.steamData;
+        nextPoPrices = parseResult.poPrices;
+        nextAvgPrices = parseResult.avgPrices;
       }
 
       const durationMs = Date.now() - startTime;
 
       // Smart check if data changed or rows added
       const previousCount = prevEntryCountRef.current;
-      const newCount = parseResult.entries.length;
+      const newCount = nextEntries.length;
       const countDelta = newCount - previousCount;
 
-      const prevTotalKg = entries.reduce((acc, e) => acc + (e.konsumsi || 0), 0);
-      const newTotalKg = parseResult.entries.reduce((acc, e) => acc + (e.konsumsi || 0), 0);
+      const prevTotalKg = prevTotalKgRef.current;
+      const newTotalKg = nextEntries.reduce((acc, e) => acc + (e.konsumsi || 0), 0);
+      const prevTotalHarga = prevTotalHargaRef.current;
+      const newTotalHarga = nextEntries.reduce((acc, e) => acc + (e.totalHarga || 0), 0);
       const hasAddedRows = countDelta > 0;
-      const hasModifiedData = countDelta !== 0 || Math.abs(newTotalKg - prevTotalKg) > 0.01;
+      const hasModifiedData =
+        countDelta !== 0 ||
+        Math.abs(newTotalKg - prevTotalKg) > 0.01 ||
+        Math.abs(newTotalHarga - prevTotalHarga) > 1;
 
       // Mode replace: Hapus data lama dan gantikan dengan data spreadsheet terbaru secara utuh
-      setEntries(parseResult.entries);
-      if (Object.keys(parseResult.steamData).length > 0) {
-        setSteamData(parseResult.steamData);
-        if (parseResult.poPrices) {
-          setPoPrices(parseResult.poPrices);
-          try {
-            localStorage.setItem('taco_boiler_po_prices_v1', JSON.stringify(parseResult.poPrices));
-          } catch {
-            // ignore
-          }
+      setEntries(nextEntries);
+      if (Object.keys(nextSteam).length > 0) {
+        setSteamData(nextSteam);
+      }
+      if (nextPoPrices && Object.keys(nextPoPrices).length > 0) {
+        setPoPrices(nextPoPrices);
+        try {
+          localStorage.setItem('taco_boiler_po_prices_v1', JSON.stringify(nextPoPrices));
+        } catch {
+          // ignore
+        }
+      }
+      if (nextAvgPrices && Object.keys(nextAvgPrices).length > 0) {
+        setAvgPrices(nextAvgPrices);
+        try {
+          localStorage.setItem('taco_boiler_avg_prices_v1', JSON.stringify(nextAvgPrices));
+        } catch {
+          // ignore
         }
       }
 
-      // Auto-align date filter range with spreadsheet if dates exist so all data are immediately visible
-      if (parseResult.summary.datesFound.length > 0) {
-        setDateFilterPreset('ALL');
+      // Only reset date filter on explicit manual sync when user requested reset
+      if (!isSilent && dateFilterPreset === 'ALL') {
         setStartDate('');
         setEndDate('');
       }
 
       prevEntryCountRef.current = newCount;
+      prevTotalKgRef.current = newTotalKg;
+      prevTotalHargaRef.current = newTotalHarga;
 
       const timestamp = new Date().toLocaleString('id-ID', {
         day: '2-digit',
@@ -500,16 +572,20 @@ export default function App() {
       });
       setLastSyncedAt(timestamp);
 
-      // Persist to central server so every visitor across any device immediately synchronizes
-      saveCentralDataToServer({
-        sheetUrl: targetUrl,
-        entries: parseResult.entries,
-        steamData: parseResult.steamData,
-        lastSyncedAt: timestamp,
-        mergeMode,
-      }).then((res) => {
-        if (res.lastUpdated) lastServerUpdatedRef.current = res.lastUpdated;
-      });
+      // Persist to central server when fetched client-side and changed
+      if (!syncedViaServer && hasModifiedData) {
+        saveCentralDataToServer({
+          sheetUrl: targetUrl,
+          entries: nextEntries,
+          steamData: nextSteam,
+          poPrices: nextPoPrices,
+          avgPrices: nextAvgPrices,
+          lastSyncedAt: timestamp,
+          mergeMode,
+        }).then((res) => {
+          if (res.lastUpdated) lastServerUpdatedRef.current = res.lastUpdated;
+        });
+      }
 
       // Add to log
       const newLog: SyncLogItem = {
@@ -544,10 +620,11 @@ export default function App() {
         showToast(`Koneksi Gagal: ${err.message || 'Periksa izin akses Google Sheets.'}`);
       }
     } finally {
+      isSyncingRef.current = false;
       setIsSyncing(false);
       setNextSyncCountdown(syncIntervalSeconds);
     }
-  }, [sheetUrl, mergeMode, syncIntervalSeconds, entries, dateFilterPreset, notifyOnDataChange, showToast]);
+  }, [sheetUrl, mergeMode, syncIntervalSeconds, dateFilterPreset, notifyOnDataChange, showToast]);
 
   // Immediate live sync on mount from Google Spreadsheet so any computer is instantly up-to-date
   const initialSyncTriggeredRef = useRef(false);
@@ -572,12 +649,21 @@ export default function App() {
           const fresh = await fetchCentralData();
           if (fresh.success && fresh.entries && fresh.entries.length > 0) {
             lastServerUpdatedRef.current = fresh.lastUpdated || status.lastUpdated;
-            setEntries(sanitizeEntries(fresh.entries)); // Hapus data lama, gantikan dengan data baru
+            const sanitized = sanitizeEntries(fresh.entries);
+            setEntries(sanitized); // Hapus data lama, gantikan dengan data baru
             if (fresh.steamData) setSteamData(fresh.steamData); // Hapus steam lama, gantikan dengan data baru
             if (fresh.poPrices && Object.keys(fresh.poPrices).length > 0) {
               setPoPrices(fresh.poPrices);
               try {
                 localStorage.setItem('taco_boiler_po_prices_v1', JSON.stringify(fresh.poPrices));
+              } catch {
+                // ignore
+              }
+            }
+            if (fresh.avgPrices && Object.keys(fresh.avgPrices).length > 0) {
+              setAvgPrices(fresh.avgPrices);
+              try {
+                localStorage.setItem('taco_boiler_avg_prices_v1', JSON.stringify(fresh.avgPrices));
               } catch {
                 // ignore
               }
@@ -597,7 +683,7 @@ export default function App() {
     const timer = setInterval(() => {
       setNextSyncCountdown((prev) => {
         if (prev <= 1) {
-          if (!isSyncing && autoSync) {
+          if (!isSyncingRef.current && autoSync) {
             handlePerformSync(true);
           }
           return syncIntervalSeconds;
@@ -611,14 +697,14 @@ export default function App() {
       clearInterval(centralCheckInterval);
       clearInterval(timer);
     };
-  }, [autoSync, sheetUrl, syncIntervalSeconds, isSyncing, handlePerformSync, notifyOnDataChange, showToast]);
+  }, [autoSync, sheetUrl, syncIntervalSeconds, handlePerformSync, notifyOnDataChange, showToast]);
 
   // Instant Sync on Tab Focus / Window Visibility Change
   useEffect(() => {
     if (!autoSync || !sheetUrl.trim()) return;
 
     const handleFocus = () => {
-      if (!isSyncing) {
+      if (!isSyncingRef.current) {
         handlePerformSync(true);
         setNextSyncCountdown(syncIntervalSeconds);
       }
@@ -626,7 +712,7 @@ export default function App() {
 
     window.addEventListener('focus', handleFocus);
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && !isSyncing) {
+      if (document.visibilityState === 'visible' && !isSyncingRef.current) {
         handlePerformSync(true);
         setNextSyncCountdown(syncIntervalSeconds);
       }
@@ -637,7 +723,7 @@ export default function App() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [autoSync, sheetUrl, syncIntervalSeconds, isSyncing, handlePerformSync]);
+  }, [autoSync, sheetUrl, syncIntervalSeconds, handlePerformSync]);
 
   const handleToggleAutoSyncQuick = useCallback(() => {
     setAutoSync((prev) => {
@@ -912,6 +998,7 @@ export default function App() {
             <ChartsSection
               summaries={summaries}
               poPrices={poPrices}
+              avgPrices={avgPrices}
               dateFilterBar={dateFilterBar}
               onUpdateDailySteam={handleUpdateDailySteam}
               onUpdateDailyFuel={handleUpdateDailyFuel}
@@ -928,6 +1015,7 @@ export default function App() {
             <ChartsSection
               summaries={summaries}
               poPrices={poPrices}
+              avgPrices={avgPrices}
               dateFilterBar={dateFilterBar}
               onUpdateDailySteam={handleUpdateDailySteam}
               onUpdateDailyFuel={handleUpdateDailyFuel}
@@ -938,6 +1026,7 @@ export default function App() {
             <DailyCostBreakdown
               summaries={summaries}
               poPrices={poPrices}
+              avgPrices={avgPrices}
               onUpdateDailySteam={handleUpdateDailySteam}
               onUpdateDailyFuel={handleUpdateDailyFuel}
             />
@@ -950,6 +1039,8 @@ export default function App() {
             <MetricCards summaries={summaries} />
             <DailyCostBreakdown
               summaries={summaries}
+              poPrices={poPrices}
+              avgPrices={avgPrices}
               onUpdateDailySteam={handleUpdateDailySteam}
               onUpdateDailyFuel={handleUpdateDailyFuel}
             />

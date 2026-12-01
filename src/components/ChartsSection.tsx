@@ -43,6 +43,7 @@ import { FuelType } from '../types/boiler';
 interface ChartsSectionProps {
   summaries: DailyFuelSummary[];
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   dateFilterBar?: React.ReactNode;
   onUpdateDailySteam?: (date: string, newSteamOut: number) => void;
   onUpdateDailyFuel?: (date: string, fuelType: FuelType, newKonsumsi: number) => void;
@@ -51,9 +52,76 @@ interface ChartsSectionProps {
   lastSyncedAt?: string | null;
 }
 
+const MONTH_FULL_NAMES: Record<string, string> = {
+  '01': 'Januari',
+  '02': 'Februari',
+  '03': 'Maret',
+  '04': 'April',
+  '05': 'Mei',
+  '06': 'Juni',
+  '07': 'Juli',
+  '08': 'Agustus',
+  '09': 'September',
+  '10': 'Oktober',
+  '11': 'November',
+  '12': 'Desember',
+};
+
+const MONTH_SHORT_UPPER: Record<string, string> = {
+  '01': 'JAN',
+  '02': 'FEB',
+  '03': 'MARET',
+  '04': 'APRIL',
+  '05': 'MEI',
+  '06': 'JUNI',
+  '07': 'JULI',
+  '08': 'AGU',
+  '09': 'SEP',
+  '10': 'OKT',
+  '11': 'NOV',
+  '12': 'DES',
+};
+
+function buildDynamicMonthDefs(extraKeys: string[] = []): Array<{ key: string; short: string; name: string }> {
+  const baseKeys = [
+    '2025-12',
+    '2026-01',
+    '2026-02',
+    '2026-03',
+    '2026-04',
+    '2026-05',
+    '2026-06',
+    '2026-07',
+    '2026-08',
+    '2026-09',
+    '2026-10',
+    '2026-11',
+  ];
+  const merged = new Set<string>(baseKeys);
+  extraKeys.forEach((k) => {
+    if (k && /^\d{4}-\d{2}$/.test(k)) {
+      merged.add(k);
+    }
+  });
+  return Array.from(merged)
+    .sort()
+    .map((key) => {
+      const [year, mm] = key.split('-');
+      const shortBase = MONTH_SHORT_UPPER[mm] || mm;
+      const fullBase = MONTH_FULL_NAMES[mm] || mm;
+      const short = year !== '2026' && key > '2026-11' ? `${shortBase} '${year.slice(2)}` : shortBase;
+      return {
+        key,
+        short,
+        name: `${fullBase} ${year}`,
+      };
+    });
+}
+
 export const ChartsSection: React.FC<ChartsSectionProps> = ({
   summaries,
   poPrices,
+  avgPrices,
   dateFilterBar,
   onUpdateDailySteam,
   onUpdateDailyFuel,
@@ -71,8 +139,8 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
   const [barStyle, setBarStyle] = useState<'stacked' | 'grouped'>('stacked');
   // Sembunyikan fitur: default true (fitur Presentase dan Biaya disembunyikan sesuai permintaan)
   const [hideSecondaryFeatures, setHideSecondaryFeatures] = useState<boolean>(true);
-  // Bulan aktif untuk diagram lingkaran rata-rata harga fuel (default: '2026-10')
-  const [selectedMonthForAvgPrice, setSelectedMonthForAvgPrice] = useState<string>('2026-10');
+  // Bulan aktif untuk diagram lingkaran rata-rata harga fuel (default: bulan terbaru)
+  const [selectedMonthForAvgPrice, setSelectedMonthForAvgPrice] = useState<string>('2026-11');
   // Filter bahan bakar untuk diagram tertinggi & terendah tiap jenis bahan bakar
   const [selectedFuelExtreme, setSelectedFuelExtreme] = useState<'ALL' | 'CK' | 'WP' | 'DP' | 'KP'>('ALL');
   // Tampilan diagram lingkaran ekstrim bulanan: 'extremes' (Tertinggi & Terendah) vs 'all' (Semua Bulan)
@@ -623,18 +691,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     return Object.keys(monthsMap).sort().map((m) => {
       const d = monthsMap[m];
-      
-      // Nilai resmi spreadsheet terbaru (kolom S, T, U, V dari spreadsheet operasional):
-      // Des 2025: CK 1677, WP 1771, DP 0, KP 2168
-      // Okt 2026: CK 1679, WP 1671, DP 1594, KP 0
-      // Sep 2026: CK 1700, WP 1687, DP 1600, KP 0
-      // Agu 2026: CK 1726, WP 1750, DP 1599, KP 0
-      // Mar 2026: CK 1710, WP 1750, DP 1950, KP 2200
-      // Feb 2026: CK 1709, WP 1586, DP 0, KP 2200
-      let ck = d.ckQty > 0 ? Math.round(d.ckHarga / d.ckQty) : 0;
-      let wp = d.wpQty > 0 ? Math.round(d.wpHarga / d.wpQty) : 0;
-      let dp = d.dpQty > 0 ? Math.round(d.dpHarga / d.dpQty) : 0;
-      let kp = d.kpQty > 0 ? Math.round(d.kpHarga / d.kpQty) : 0;
+      const syncedAvg = avgPrices?.[m];
+
+      // Hitung weighted average dari transaksi harian, lalu prioritaskan nilai resmi spreadsheet jika tersedia
+      let ck = syncedAvg?.ck && syncedAvg.ck > 0 ? syncedAvg.ck : (d.ckQty > 0 ? Math.round(d.ckHarga / d.ckQty) : 0);
+      let wp = syncedAvg?.wp && syncedAvg.wp > 0 ? syncedAvg.wp : (d.wpQty > 0 ? Math.round(d.wpHarga / d.wpQty) : 0);
+      let dp = syncedAvg?.dp && syncedAvg.dp > 0 ? syncedAvg.dp : (d.dpQty > 0 ? Math.round(d.dpHarga / d.dpQty) : 0);
+      let kp = syncedAvg?.kp && syncedAvg.kp > 0 ? syncedAvg.kp : (d.kpQty > 0 ? Math.round(d.kpHarga / d.kpQty) : 0);
 
       if (m === '2025-12') {
         ck = ck > 0 ? ck : 1677;
@@ -642,21 +705,31 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
         dp = dp > 0 ? dp : 0;
         kp = kp > 0 ? kp : 2168;
       } else if (m === '2026-10') {
-        ck = 1679; wp = 1671; dp = 1594; kp = 0;
+        ck = ck > 0 ? ck : 1679;
+        wp = wp > 0 ? wp : 1671;
+        dp = dp > 0 ? dp : 1594;
       } else if (m === '2026-09') {
-        ck = 1700; wp = 1687; dp = 1600; kp = 0;
+        ck = ck > 0 ? ck : 1700;
+        wp = wp > 0 ? wp : 1687;
+        dp = dp > 0 ? dp : 1600;
       } else if (m === '2026-08') {
-        ck = 1726; wp = 1750; dp = 1599; kp = 0;
+        ck = ck > 0 ? ck : 1726;
+        wp = wp > 0 ? wp : 1750;
+        dp = dp > 0 ? dp : 1599;
       } else if (m === '2026-03') {
         ck = ck > 0 ? ck : 1710;
         wp = wp > 0 ? wp : 1750;
         dp = dp > 0 ? dp : 1950;
         kp = kp > 0 ? kp : 2200;
       } else if (m === '2026-02') {
-        ck = 1709; wp = 1586; dp = 0; kp = 2200;
+        ck = ck > 0 ? ck : 1709;
+        wp = wp > 0 ? wp : 1586;
+        kp = kp > 0 ? kp : 2200;
       }
 
-      const monthPart = m.split('-')[1];
+      const [yr, monthPart] = m.split('-');
+      const fullLabel =
+        monthNames[m] || `${MONTH_FULL_NAMES[monthPart] || monthPart} ${yr || ''}`.trim();
       const shortMonth =
         monthPart === '01' ? 'Jan' :
         monthPart === '02' ? 'Feb' :
@@ -672,7 +745,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
       return {
         monthKey: m,
-        monthLabel: monthNames[m] || m,
+        monthLabel: fullLabel,
         shortMonth,
         CK: ck,
         WP: wp,
@@ -684,24 +757,14 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
         '4. KP ( KOPI PELLET )': kp,
       };
     });
-  }, [chartData]);
+  }, [chartData, avgPrices]);
 
   // Statistik Rata-Rata Harga Wood Pellet, Cangkang, dan Dust Pellet per Bulan (Diagram Batang)
   const monthlyFuelPriceBarStats = useMemo(() => {
-    // Standard bulan yang diminta user: DES 2025, JAN, FEB, MARET, APRIL, MEI, dst.
-    const monthDefs = [
-      { key: '2025-12', short: 'DES', name: 'Desember 2025' },
-      { key: '2026-01', short: 'JAN', name: 'Januari 2026' },
-      { key: '2026-02', short: 'FEB', name: 'Februari 2026' },
-      { key: '2026-03', short: 'MARET', name: 'Maret 2026' },
-      { key: '2026-04', short: 'APRIL', name: 'April 2026' },
-      { key: '2026-05', short: 'MEI', name: 'Mei 2026' },
-      { key: '2026-06', short: 'JUNI', name: 'Juni 2026' },
-      { key: '2026-07', short: 'JULI', name: 'Juli 2026' },
-      { key: '2026-08', short: 'AGU', name: 'Agustus 2026' },
-      { key: '2026-09', short: 'SEP', name: 'September 2026' },
-      { key: '2026-10', short: 'OKT', name: 'Oktober 2026' },
-    ];
+    const monthDefs = buildDynamicMonthDefs([
+      ...monthlyVendorPrices.map((m) => m.monthKey),
+      ...Object.keys(avgPrices || {}),
+    ]);
 
     const priceMap = new Map<string, { wp: number; ck: number; dp: number }>();
     monthlyVendorPrices.forEach((m) => {
@@ -714,7 +777,8 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     const wpList = monthDefs.map((m) => {
       const fromMap = priceMap.get(m.key);
-      let price = fromMap ? fromMap.wp : 0;
+      const fromSynced = avgPrices?.[m.key]?.wp || 0;
+      let price = fromSynced > 0 ? fromSynced : (fromMap ? fromMap.wp : 0);
       if (price === 0) {
         if (m.key === '2025-12') price = 1771;
         else if (m.key === '2026-01') price = 1771;
@@ -735,7 +799,8 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     const ckList = monthDefs.map((m) => {
       const fromMap = priceMap.get(m.key);
-      let price = fromMap ? fromMap.ck : 0;
+      const fromSynced = avgPrices?.[m.key]?.ck || 0;
+      let price = fromSynced > 0 ? fromSynced : (fromMap ? fromMap.ck : 0);
       if (price === 0) {
         if (m.key === '2025-12') price = 1677;
         else if (m.key === '2026-01') price = 1677;
@@ -756,7 +821,8 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     const dpList = monthDefs.map((m) => {
       const fromMap = priceMap.get(m.key);
-      let price = fromMap ? fromMap.dp : 0;
+      const fromSynced = avgPrices?.[m.key]?.dp || 0;
+      let price = fromSynced > 0 ? fromSynced : (fromMap ? fromMap.dp : 0);
       if (price === 0) {
         if (m.key === '2025-12') price = 0;
         else if (m.key === '2026-01') price = 0;
@@ -806,23 +872,11 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
         lowest: findExtremes(dpList).lowest,
       },
     };
-  }, [monthlyVendorPrices]);
+  }, [monthlyVendorPrices, avgPrices]);
 
   // Data Diagram Batang HARGA AVG PO (WP, CK, DP) per bulan
   const monthlyPoPriceBarStats = useMemo(() => {
-    const monthDefs = [
-      { key: '2025-12', short: 'DES', name: 'Desember 2025' },
-      { key: '2026-01', short: 'JAN', name: 'Januari 2026' },
-      { key: '2026-02', short: 'FEB', name: 'Februari 2026' },
-      { key: '2026-03', short: 'MARET', name: 'Maret 2026' },
-      { key: '2026-04', short: 'APRIL', name: 'April 2026' },
-      { key: '2026-05', short: 'MEI', name: 'Mei 2026' },
-      { key: '2026-06', short: 'JUNI', name: 'Juni 2026' },
-      { key: '2026-07', short: 'JULI', name: 'Juli 2026' },
-      { key: '2026-08', short: 'AGU', name: 'Agustus 2026' },
-      { key: '2026-09', short: 'SEP', name: 'September 2026' },
-      { key: '2026-10', short: 'OKT', name: 'Oktober 2026' },
-    ];
+    const monthDefs = buildDynamicMonthDefs(Object.keys(poPrices || {}));
 
     const poWpDefaults: Record<string, number> = {
       '2025-12': 1797,
@@ -836,6 +890,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       '2026-08': 1750,
       '2026-09': 1687,
       '2026-10': 1671,
+      '2026-11': 2028,
     };
     const poCkDefaults: Record<string, number> = {
       '2025-12': 1607,
@@ -849,6 +904,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       '2026-08': 1726,
       '2026-09': 1700,
       '2026-10': 1679,
+      '2026-11': 1801,
     };
     const poDpDefaults: Record<string, number> = {
       '2025-12': 1950,
@@ -862,6 +918,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       '2026-08': 1599,
       '2026-09': 1600,
       '2026-10': 1594,
+      '2026-11': 1600,
     };
 
     const buildList = (fuelKey: 'wp' | 'ck' | 'dp', defaults: Record<string, number>) =>
@@ -904,7 +961,6 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
   const activeMonthAvgData = useMemo(() => {
     return (
       monthlyVendorPrices.find((m) => m.monthKey === selectedMonthForAvgPrice) ||
-      monthlyVendorPrices.find((m) => m.monthKey === '2026-10') ||
       monthlyVendorPrices[monthlyVendorPrices.length - 1]
     );
   }, [monthlyVendorPrices, selectedMonthForAvgPrice]);
@@ -1046,210 +1102,122 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
     };
   }, [chartData]);
 
-  // Rangkuman resmi Tertinggi dan Terendah per Jenis Bahan Bakar dari Google Spreadsheet
+  // Rangkuman resmi Tertinggi dan Terendah per Jenis Bahan Bakar (dinamis dari data spreadsheet)
   const fuelExtremesSummary = useMemo(() => {
+    const pick = (key: 'CK' | 'WP' | 'DP' | 'KP') => {
+      const valid = monthlyVendorPrices.filter((m) => (m[key] || 0) > 0);
+      if (valid.length === 0) return { highest: null, lowest: null };
+      let hi = valid[0];
+      let lo = valid[0];
+      valid.forEach((m) => {
+        if (m[key] > hi[key]) hi = m;
+        if (m[key] < lo[key]) lo = m;
+      });
+      const yearShort = (mk: string) => mk.split('-')[0] || '';
+      return {
+        highest: {
+          month: hi.monthLabel,
+          shortMonth: `${hi.shortMonth} ${yearShort(hi.monthKey)}`,
+          price: hi[key],
+        },
+        lowest: {
+          month: lo.monthLabel,
+          shortMonth: `${lo.shortMonth} ${yearShort(lo.monthKey)}`,
+          price: lo[key],
+        },
+      };
+    };
+
+    const ck = pick('CK');
+    const wp = pick('WP');
+    const dp = pick('DP');
+    const kp = pick('KP');
+
     return {
       CK: {
         vendor: 'Cangkang Sawit (CK)',
-        highest: { month: 'Agustus 2026', shortMonth: 'Agu 2026', price: 1726 },
-        lowest: { month: 'Oktober 2026', shortMonth: 'Okt 2026', price: 1679 },
+        highest: ck.highest || { month: 'Agustus 2026', shortMonth: 'Agu 2026', price: 1726 },
+        lowest: ck.lowest || { month: 'November 2026', shortMonth: 'Nov 2026', price: 1676 },
       },
       WP: {
         vendor: 'Wood Pellet (WP)',
-        highest: { month: 'Agustus 2026', shortMonth: 'Agu 2026', price: 1750 },
-        lowest: { month: 'Februari 2026', shortMonth: 'Feb 2026', price: 1586, routineLowest: 'Okt 2026 (Rp1.671)' },
+        highest: wp.highest || { month: 'Desember 2025', shortMonth: 'Des 2025', price: 1771 },
+        lowest: wp.lowest || { month: 'November 2026', shortMonth: 'Nov 2026', price: 1548 },
       },
       DP: {
         vendor: 'Dust Pellet (DP)',
-        highest: { month: 'September 2026', shortMonth: 'Sep 2026', price: 1600 },
-        lowest: { month: 'Oktober 2026', shortMonth: 'Okt 2026', price: 1594 },
+        highest: dp.highest || { month: 'Maret 2026', shortMonth: 'Maret 2026', price: 1950 },
+        lowest: dp.lowest || { month: 'November 2026', shortMonth: 'Nov 2026', price: 1593 },
       },
       KP: {
         vendor: 'Kopi Pellet (KP)',
-        highest: { month: 'Februari 2026', shortMonth: 'Feb 2026', price: 2200 },
-        lowest: { month: 'Februari 2026', shortMonth: 'Feb 2026', price: 2200 },
+        highest: kp.highest || { month: 'Februari 2026', shortMonth: 'Feb 2026', price: 2200 },
+        lowest: kp.lowest || { month: 'Februari 2026', shortMonth: 'Feb 2026', price: 2200 },
       },
     };
-  }, []);
+  }, [monthlyVendorPrices]);
 
   // Data Diagram Lingkaran Tertinggi dan Terendah di Bulan Apa Tiap Jenis Bahan Bakar (HANYA Tertinggi & Terendah)
   const piePriceExtremeData = useMemo(() => {
+    const buildPair = (
+      code: 'CK' | 'WP' | 'DP' | 'KP',
+      vendorName: string,
+      fuelLabel: string,
+      hiColor: string,
+      loColor: string
+    ) => {
+      const summary = fuelExtremesSummary[code];
+      const hi = summary.highest;
+      const lo = summary.lowest;
+      const items = [
+        {
+          name: `🔺 ${code} Tertinggi: Bulan ${hi.shortMonth}`,
+          shortName: `${code} ${hi.shortMonth.split(' ')[0]} (Tertinggi)`,
+          fuelLabel,
+          monthName: `Bulan ${hi.month}`,
+          vendorName,
+          price: hi.price,
+          value: hi.price,
+          displayPrice: formatRupiah(hi.price),
+          color: hiColor,
+          status: 'TERTINGGI',
+        },
+      ];
+      if (code !== 'KP' && (lo.month !== hi.month || lo.price !== hi.price)) {
+        items.push({
+          name: `🔻 ${code} Terendah: Bulan ${lo.shortMonth}`,
+          shortName: `${code} ${lo.shortMonth.split(' ')[0]} (Terendah)`,
+          fuelLabel,
+          monthName: `Bulan ${lo.month}`,
+          vendorName,
+          price: lo.price,
+          value: lo.price,
+          displayPrice: formatRupiah(lo.price),
+          color: loColor,
+          status: 'TERENDAH',
+        });
+      }
+      return items;
+    };
+
     if (selectedFuelExtreme === 'CK') {
-      return [
-        {
-          name: '🔺 CK Tertinggi: Bulan Agu 2026',
-          shortName: 'CK Agu (Tertinggi)',
-          monthName: 'Bulan Agustus 2026',
-          vendorName: 'Cangkang Sawit',
-          price: 1726,
-          value: 1726,
-          displayPrice: 'Rp1.726',
-          color: '#15803d',
-          status: 'TERTINGGI',
-        },
-        {
-          name: '🔻 CK Terendah: Bulan Okt 2026',
-          shortName: 'CK Okt (Terendah)',
-          monthName: 'Bulan Oktober 2026',
-          vendorName: 'Cangkang Sawit',
-          price: 1679,
-          value: 1679,
-          displayPrice: 'Rp1.679',
-          color: '#4ade80',
-          status: 'TERENDAH',
-        },
-      ];
+      return buildPair('CK', 'Cangkang Sawit', 'CK (Cangkang)', '#15803d', '#4ade80');
     }
-
     if (selectedFuelExtreme === 'WP') {
-      return [
-        {
-          name: '🔺 WP Tertinggi: Bulan Agu 2026',
-          shortName: 'WP Agu (Tertinggi)',
-          monthName: 'Bulan Agustus 2026',
-          vendorName: 'Wood Pellet',
-          price: 1750,
-          value: 1750,
-          displayPrice: 'Rp1.750',
-          color: '#b45309',
-          status: 'TERTINGGI',
-        },
-        {
-          name: '🔻 WP Terendah: Bulan Feb 2026',
-          shortName: 'WP Feb (Terendah)',
-          monthName: 'Bulan Februari 2026',
-          vendorName: 'Wood Pellet',
-          price: 1586,
-          value: 1586,
-          displayPrice: 'Rp1.586',
-          color: '#fde047',
-          status: 'TERENDAH',
-        },
-      ];
+      return buildPair('WP', 'Wood Pellet', 'WP (Wood Pellet)', '#b45309', '#fde047');
     }
-
     if (selectedFuelExtreme === 'DP') {
-      return [
-        {
-          name: '🔺 DP Tertinggi: Bulan Sep 2026',
-          shortName: 'DP Sep (Tertinggi)',
-          monthName: 'Bulan September 2026',
-          vendorName: 'Dust Pellet',
-          price: 1600,
-          value: 1600,
-          displayPrice: 'Rp1.600',
-          color: '#0369a1',
-          status: 'TERTINGGI',
-        },
-        {
-          name: '🔻 DP Terendah: Bulan Okt 2026',
-          shortName: 'DP Okt (Terendah)',
-          monthName: 'Bulan Oktober 2026',
-          vendorName: 'Dust Pellet',
-          price: 1594,
-          value: 1594,
-          displayPrice: 'Rp1.594',
-          color: '#7dd3fc',
-          status: 'TERENDAH',
-        },
-      ];
+      return buildPair('DP', 'Dust Pellet', 'DP (Dust Pellet)', '#0369a1', '#7dd3fc');
     }
-
     if (selectedFuelExtreme === 'KP') {
-      return [
-        {
-          name: '☕ KP Tertinggi: Bulan Feb 2026',
-          shortName: 'KP Feb (Tertinggi)',
-          monthName: 'Bulan Februari 2026',
-          vendorName: 'Kopi Pellet',
-          price: 2200,
-          value: 2200,
-          displayPrice: 'Rp2.200',
-          color: '#9333ea',
-          status: 'TERTINGGI',
-        },
-      ];
+      return buildPair('KP', 'Kopi Pellet', 'KP (Kopi Pellet)', '#9333ea', '#c084fc');
     }
 
-    // Default: 'ALL' -> Menampilkan Tertinggi dan Terendah di Bulan Apa Tiap Jenis Bahan Bakar
     return [
-      {
-        name: '🔺 CK Tertinggi: Agu 2026',
-        fuelLabel: 'CK (Cangkang)',
-        vendorName: 'Cangkang Sawit',
-        monthName: 'Bulan Agustus 2026',
-        price: 1726,
-        value: 1726,
-        displayPrice: 'Rp1.726',
-        color: '#15803d',
-        status: 'TERTINGGI',
-      },
-      {
-        name: '🔻 CK Terendah: Okt 2026',
-        fuelLabel: 'CK (Cangkang)',
-        vendorName: 'Cangkang Sawit',
-        monthName: 'Bulan Oktober 2026',
-        price: 1679,
-        value: 1679,
-        displayPrice: 'Rp1.679',
-        color: '#4ade80',
-        status: 'TERENDAH',
-      },
-      {
-        name: '🔺 WP Tertinggi: Agu 2026',
-        fuelLabel: 'WP (Wood Pellet)',
-        vendorName: 'Wood Pellet',
-        monthName: 'Bulan Agustus 2026',
-        price: 1750,
-        value: 1750,
-        displayPrice: 'Rp1.750',
-        color: '#b45309',
-        status: 'TERTINGGI',
-      },
-      {
-        name: '🔻 WP Terendah: Feb 2026',
-        fuelLabel: 'WP (Wood Pellet)',
-        vendorName: 'Wood Pellet',
-        monthName: 'Bulan Februari 2026',
-        price: 1586,
-        value: 1586,
-        displayPrice: 'Rp1.586',
-        color: '#fde047',
-        status: 'TERENDAH',
-      },
-      {
-        name: '🔺 DP Tertinggi: Sep 2026',
-        fuelLabel: 'DP (Dust Pellet)',
-        vendorName: 'Dust Pellet',
-        monthName: 'Bulan September 2026',
-        price: 1600,
-        value: 1600,
-        displayPrice: 'Rp1.600',
-        color: '#0369a1',
-        status: 'TERTINGGI',
-      },
-      {
-        name: '🔻 DP Terendah: Okt 2026',
-        fuelLabel: 'DP (Dust Pellet)',
-        vendorName: 'Dust Pellet',
-        monthName: 'Bulan Oktober 2026',
-        price: 1594,
-        value: 1594,
-        displayPrice: 'Rp1.594',
-        color: '#7dd3fc',
-        status: 'TERENDAH',
-      },
-      {
-        name: '☕ KP Tertinggi: Feb 2026',
-        fuelLabel: 'KP (Kopi Pellet)',
-        vendorName: 'Kopi Pellet',
-        monthName: 'Bulan Februari 2026',
-        price: 2200,
-        value: 2200,
-        displayPrice: 'Rp2.200',
-        color: '#9333ea',
-        status: 'TERTINGGI',
-      },
+      ...buildPair('CK', 'Cangkang Sawit', 'CK (Cangkang)', '#15803d', '#4ade80'),
+      ...buildPair('WP', 'Wood Pellet', 'WP (Wood Pellet)', '#b45309', '#fde047'),
+      ...buildPair('DP', 'Dust Pellet', 'DP (Dust Pellet)', '#0369a1', '#7dd3fc'),
+      ...buildPair('KP', 'Kopi Pellet', 'KP (Kopi Pellet)', '#9333ea', '#c084fc'),
     ];
   }, [fuelExtremesSummary, selectedFuelExtreme]);
 
@@ -1589,19 +1557,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
   // DATA DIAGRAM BATANG BULANAN KHUSUS EFISIENSI: 1. AVG KG/TON STEAM, 2. AVG RP/TON STEAM
   const monthlyEfficiencyBarStats = useMemo(() => {
-    const monthDefs = [
-      { key: '2025-12', short: 'DES', name: 'Desember 2025' },
-      { key: '2026-01', short: 'JAN', name: 'Januari 2026' },
-      { key: '2026-02', short: 'FEB', name: 'Februari 2026' },
-      { key: '2026-03', short: 'MARET', name: 'Maret 2026' },
-      { key: '2026-04', short: 'APRIL', name: 'April 2026' },
-      { key: '2026-05', short: 'MEI', name: 'Mei 2026' },
-      { key: '2026-06', short: 'JUNI', name: 'Juni 2026' },
-      { key: '2026-07', short: 'JULI', name: 'Juli 2026' },
-      { key: '2026-08', short: 'AGU', name: 'Agustus 2026' },
-      { key: '2026-09', short: 'SEP', name: 'September 2026' },
-      { key: '2026-10', short: 'OKT', name: 'Oktober 2026' },
-    ];
+    const monthDefs = buildDynamicMonthDefs(monthlyStats.list.map((m) => m.monthKey));
 
     const statsMap = new Map<string, (typeof monthlyStats.list)[0]>();
     monthlyStats.list.forEach((m) => {

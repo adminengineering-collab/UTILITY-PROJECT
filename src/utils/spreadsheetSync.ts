@@ -5,6 +5,7 @@ export interface ParseResult {
   entries: FuelEntry[];
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   summary: {
     rowCount: number;
     datesFound: string[];
@@ -567,6 +568,10 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     woodPelletHarga: -1,
     dustPelletHarga: -1,
     kopiHarga: -1,
+    avgCkHarga: -1,
+    avgWpHarga: -1,
+    avgDpHarga: -1,
+    avgKpHarga: -1,
     poWoodPelletHarga: -1,
     poCangkangHarga: -1,
     poDustPelletHarga: -1,
@@ -625,6 +630,14 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
           matrixColMap.dustPelletHarga = idx;
         } else if (matrixColMap.kopiHarga === -1 && (col.includes('HARGA') || col.includes('RP')) && col.includes('KOPI') && !col.includes('PO') && !col.includes('RATA')) {
           matrixColMap.kopiHarga = idx;
+        } else if (col.includes('RATA') && (col.includes('CK') || col.includes('CANGKANG'))) {
+          matrixColMap.avgCkHarga = idx;
+        } else if (col.includes('RATA') && (col.includes('WP') || col.includes('WOOD'))) {
+          matrixColMap.avgWpHarga = idx;
+        } else if (col.includes('RATA') && (col.includes('DP') || col.includes('DUST'))) {
+          matrixColMap.avgDpHarga = idx;
+        } else if (col.includes('RATA') && (col.includes('KP') || col.includes('KOPI'))) {
+          matrixColMap.avgKpHarga = idx;
         } else if (col.includes('PO') && col.includes('WOOD') && !col.includes('DUST')) {
           matrixColMap.poWoodPelletHarga = idx;
         } else if (col.includes('PO') && (col.includes('CANGKANG') || col.includes('SAWIT'))) {
@@ -665,6 +678,7 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
   let rowCounter = 1;
   let lastValidDate = '';
   const poMonthlyAcc: Record<string, { wpSum: number; wpCount: number; ckSum: number; ckCount: number; dpSum: number; dpCount: number }> = {};
+  const avgMonthlyAcc: Record<string, { ckSum: number; ckCount: number; wpSum: number; wpCount: number; dpSum: number; dpCount: number; kpSum: number; kpCount: number }> = {};
 
   for (let i = headerRowIndex + 1; i < lines.length; i++) {
     const rawCols = splitRow(lines[i]);
@@ -685,11 +699,14 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
         if (rawDate) steamData[rawDate] = steamNum;
       }
 
-      // Extract PO prices per month
+      // Extract PO prices and official HARGA RATA-RATA per month
       const mKey = parsedDate.substring(0, 7);
       if (mKey) {
         if (!poMonthlyAcc[mKey]) {
           poMonthlyAcc[mKey] = { wpSum: 0, wpCount: 0, ckSum: 0, ckCount: 0, dpSum: 0, dpCount: 0 };
+        }
+        if (!avgMonthlyAcc[mKey]) {
+          avgMonthlyAcc[mKey] = { ckSum: 0, ckCount: 0, wpSum: 0, wpCount: 0, dpSum: 0, dpCount: 0, kpSum: 0, kpCount: 0 };
         }
         const poWp = matrixColMap.poWoodPelletHarga >= 0 ? cleanNumber(rawCols[matrixColMap.poWoodPelletHarga]) : 0;
         const poCk = matrixColMap.poCangkangHarga >= 0 ? cleanNumber(rawCols[matrixColMap.poCangkangHarga]) : 0;
@@ -697,6 +714,15 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
         if (poWp > 0) { poMonthlyAcc[mKey].wpSum += poWp; poMonthlyAcc[mKey].wpCount += 1; }
         if (poCk > 0) { poMonthlyAcc[mKey].ckSum += poCk; poMonthlyAcc[mKey].ckCount += 1; }
         if (poDp > 0) { poMonthlyAcc[mKey].dpSum += poDp; poMonthlyAcc[mKey].dpCount += 1; }
+
+        const avgCk = matrixColMap.avgCkHarga >= 0 ? cleanNumber(rawCols[matrixColMap.avgCkHarga]) : 0;
+        const avgWp = matrixColMap.avgWpHarga >= 0 ? cleanNumber(rawCols[matrixColMap.avgWpHarga]) : 0;
+        const avgDp = matrixColMap.avgDpHarga >= 0 ? cleanNumber(rawCols[matrixColMap.avgDpHarga]) : 0;
+        const avgKp = matrixColMap.avgKpHarga >= 0 ? cleanNumber(rawCols[matrixColMap.avgKpHarga]) : 0;
+        if (avgCk > 0) { avgMonthlyAcc[mKey].ckSum += avgCk; avgMonthlyAcc[mKey].ckCount += 1; }
+        if (avgWp > 0) { avgMonthlyAcc[mKey].wpSum += avgWp; avgMonthlyAcc[mKey].wpCount += 1; }
+        if (avgDp > 0) { avgMonthlyAcc[mKey].dpSum += avgDp; avgMonthlyAcc[mKey].dpCount += 1; }
+        if (avgKp > 0) { avgMonthlyAcc[mKey].kpSum += avgKp; avgMonthlyAcc[mKey].kpCount += 1; }
       }
 
       // Read exact TOTAL HARGA (Rp) if present in matrix column 2 or designated column
@@ -939,10 +965,22 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     };
   });
 
+  const avgPrices: Record<string, { ck: number; wp: number; dp: number; kp: number }> = {};
+  Object.keys(avgMonthlyAcc).forEach((mKey) => {
+    const acc = avgMonthlyAcc[mKey];
+    avgPrices[mKey] = {
+      ck: acc.ckCount > 0 ? Math.round(acc.ckSum / acc.ckCount) : 0,
+      wp: acc.wpCount > 0 ? Math.round(acc.wpSum / acc.wpCount) : 0,
+      dp: acc.dpCount > 0 ? Math.round(acc.dpSum / acc.dpCount) : 0,
+      kp: acc.kpCount > 0 ? Math.round(acc.kpSum / acc.kpCount) : 0,
+    };
+  });
+
   return {
     entries,
     steamData,
     poPrices,
+    avgPrices,
     summary: {
       rowCount: entries.length,
       datesFound: Array.from(datesSet).sort(),

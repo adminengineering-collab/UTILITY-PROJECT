@@ -18,6 +18,7 @@ interface CentralSyncData {
   entries: any[];
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   rowCount: number;
   mergeMode: 'replace' | 'merge';
 }
@@ -35,6 +36,7 @@ function loadCentralData(): CentralSyncData {
           entries: parsed.entries,
           steamData: parsed.steamData || {},
           poPrices: parsed.poPrices || {},
+          avgPrices: parsed.avgPrices || {},
           rowCount: parsed.entries.length,
           mergeMode: parsed.mergeMode || 'replace',
         };
@@ -85,11 +87,15 @@ function saveCentralData(data: CentralSyncData) {
 
 let centralState: CentralSyncData = loadCentralData();
 
+let isServerSyncRunning = false;
+
 // Server-side direct Google Sheets live synchronizer
 async function syncServerFromSpreadsheet(overrideUrl?: string): Promise<boolean> {
+  if (isServerSyncRunning) return false;
   const targetUrl = (overrideUrl || centralState.sheetUrl || DEFAULT_SHEET_URL).trim();
   if (!targetUrl) return false;
 
+  isServerSyncRunning = true;
   try {
     const csvUrl = convertToGoogleSheetsCsvUrl(targetUrl);
     const controller = new AbortController();
@@ -98,6 +104,10 @@ async function syncServerFromSpreadsheet(overrideUrl?: string): Promise<boolean>
     const res = await fetch(`${csvUrl}${csvUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`, {
       signal: controller.signal,
       cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
     });
     clearTimeout(timeout);
 
@@ -112,16 +122,22 @@ async function syncServerFromSpreadsheet(overrideUrl?: string): Promise<boolean>
     if (parsed.entries && parsed.entries.length > 0) {
       const oldKg = centralState.entries.reduce((a, b) => a + (b.konsumsi || 0), 0);
       const newKg = parsed.entries.reduce((a, b) => a + (b.konsumsi || 0), 0);
+      const oldHarga = centralState.entries.reduce((a, b) => a + (b.totalHarga || 0), 0);
+      const newHarga = parsed.entries.reduce((a, b) => a + (b.totalHarga || 0), 0);
       const rowCountChanged = centralState.entries.length !== parsed.entries.length;
       const kgChanged = Math.abs(oldKg - newKg) > 0.01;
+      const hargaChanged = Math.abs(oldHarga - newHarga) > 1;
       const steamChanged = JSON.stringify(centralState.steamData) !== JSON.stringify(parsed.steamData || {});
+      const poChanged = JSON.stringify(centralState.poPrices || {}) !== JSON.stringify(parsed.poPrices || {});
+      const avgChanged = JSON.stringify(centralState.avgPrices || {}) !== JSON.stringify(parsed.avgPrices || {});
       const isInitial = centralState.entries.length === 0;
 
-      if (rowCountChanged || kgChanged || steamChanged || isInitial) {
+      if (rowCountChanged || kgChanged || hargaChanged || steamChanged || poChanged || avgChanged || isInitial) {
         centralState.sheetUrl = targetUrl;
         centralState.entries = parsed.entries;
         centralState.steamData = parsed.steamData || {};
         centralState.poPrices = parsed.poPrices || {};
+        centralState.avgPrices = parsed.avgPrices || {};
         centralState.rowCount = parsed.entries.length;
         centralState.lastSyncedAt = new Date().toLocaleString('id-ID');
         centralState.lastUpdated = Date.now();
@@ -133,6 +149,8 @@ async function syncServerFromSpreadsheet(overrideUrl?: string): Promise<boolean>
     }
   } catch (err: any) {
     console.error('[Server Sync] Failed to fetch Google Sheet:', err.message);
+  } finally {
+    isServerSyncRunning = false;
   }
   return false;
 }
@@ -166,28 +184,56 @@ async function startServer() {
       entries: centralState.entries,
       steamData: centralState.steamData,
       poPrices: centralState.poPrices || {},
+      avgPrices: centralState.avgPrices || {},
       rowCount: centralState.entries.length,
       mergeMode: centralState.mergeMode,
     });
   });
 
-  // Force refresh directly from Google Sheets
+  // Force refresh directly from Google Sheets and return full dataset
   app.post('/api/sync/refresh', async (req, res) => {
     const { sheetUrl } = req.body || {};
-    const ok = await syncServerFromSpreadsheet(sheetUrl);
+    const updated = await syncServerFromSpreadsheet(sheetUrl);
     res.json({
-      success: ok,
+      success: centralState.entries.length > 0,
+      updated,
+      entries: centralState.entries,
+      steamData: centralState.steamData,
+      poPrices: centralState.poPrices || {},
+      avgPrices: centralState.avgPrices || {},
       rowCount: centralState.entries.length,
       lastUpdated: centralState.lastUpdated,
       lastSyncedAt: centralState.lastSyncedAt,
       sheetUrl: centralState.sheetUrl,
+      mergeMode: centralState.mergeMode,
     });
   });
 
   // Update central sync data (called when a client syncs or updates data)
   app.post('/api/sync/save', (req, res) => {
     try {
-      const { sheetUrl, entries, steamData, poPrices, lastSyncedAt, mergeMode } = req.body;
+      const { sheetUrl, entries, steamData, poPrices, avgPrices, lastSyncedAt, mergeMode } = req.body;
+
+      const oldKg = centralState.entries.reduce((a, b) => a + (b.konsumsi || 0), 0);
+      const oldHarga = centralState.entries.reduce((a, b) => a + (b.totalHarga || 0), 0);
+      const newEntries = Array.isArray(entries) && entries.length > 0 ? entries : centralState.entries;
+      const newKg = newEntries.reduce((a: number, b: any) => a + (b.konsumsi || 0), 0);
+      const newHarga = newEntries.reduce((a: number, b: any) => a + (b.totalHarga || 0), 0);
+
+      const nextSteam =
+        steamData && typeof steamData === 'object' && Object.keys(steamData).length > 0
+          ? mergeMode === 'merge'
+            ? { ...centralState.steamData, ...steamData }
+            : steamData
+          : centralState.steamData;
+
+      const dataChanged =
+        newEntries.length !== centralState.entries.length ||
+        Math.abs(newKg - oldKg) > 0.01 ||
+        Math.abs(newHarga - oldHarga) > 1 ||
+        JSON.stringify(nextSteam) !== JSON.stringify(centralState.steamData) ||
+        (poPrices && JSON.stringify(poPrices) !== JSON.stringify(centralState.poPrices || {})) ||
+        (avgPrices && JSON.stringify(avgPrices) !== JSON.stringify(centralState.avgPrices || {}));
 
       if (typeof sheetUrl === 'string' && sheetUrl.trim()) {
         centralState.sheetUrl = sheetUrl.trim();
@@ -196,23 +242,22 @@ async function startServer() {
         centralState.entries = entries;
         centralState.rowCount = entries.length;
       }
-      if (steamData && typeof steamData === 'object' && Object.keys(steamData).length > 0) {
-        if (mergeMode === 'merge') {
-          centralState.steamData = { ...centralState.steamData, ...steamData };
-        } else {
-          centralState.steamData = steamData;
-        }
-      }
+      centralState.steamData = nextSteam;
       if (poPrices && typeof poPrices === 'object') {
         centralState.poPrices = poPrices;
+      }
+      if (avgPrices && typeof avgPrices === 'object') {
+        centralState.avgPrices = avgPrices;
       }
       if (lastSyncedAt) {
         centralState.lastSyncedAt = lastSyncedAt;
       }
       centralState.mergeMode = mergeMode || 'replace';
 
-      centralState.lastUpdated = Date.now();
-      saveCentralData(centralState);
+      if (dataChanged) {
+        centralState.lastUpdated = Date.now();
+        saveCentralData(centralState);
+      }
 
       res.json({
         success: true,
@@ -276,10 +321,10 @@ async function startServer() {
     console.log(`Server running at http://0.0.0.0:${PORT}`);
     // Initial sync from Google Sheets on boot
     syncServerFromSpreadsheet().catch(console.error);
-    // Background real-time auto-sync from Google Sheets every 10 seconds
+    // Background real-time auto-sync from Google Sheets every 5 seconds
     setInterval(() => {
       syncServerFromSpreadsheet().catch(console.error);
-    }, 10000);
+    }, 5000);
   });
 }
 

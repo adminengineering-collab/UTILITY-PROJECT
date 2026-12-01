@@ -7,6 +7,7 @@ import { Calendar, Search, Download, Copy, Check, Table, ChevronRight, Edit2, X,
 interface DailyCostBreakdownProps {
   summaries: DailyFuelSummary[];
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   onSelectDayForDetail?: (day: DailyFuelSummary) => void;
   onUpdateDailySteam?: (date: string, newSteamOut: number) => void;
   onUpdateDailyFuel?: (date: string, fuelType: FuelType, newKonsumsi: number) => void;
@@ -15,6 +16,7 @@ interface DailyCostBreakdownProps {
 export const DailyCostBreakdown: React.FC<DailyCostBreakdownProps> = ({
   summaries,
   poPrices,
+  avgPrices,
   onSelectDayForDetail,
   onUpdateDailySteam,
   onUpdateDailyFuel,
@@ -124,10 +126,11 @@ export const DailyCostBreakdown: React.FC<DailyCostBreakdownProps> = ({
         }
       }
 
-      const avgHargaCK = mCkQty > 0 ? Math.round(mCkHrg / mCkQty) : 0;
-      const avgHargaWP = mWpQty > 0 ? Math.round(mWpHrg / mWpQty) : 0;
-      const avgHargaDP = mDpQty > 0 ? Math.round(mDpHrg / mDpQty) : (mKey === '2026-02' ? 1794 : 0);
-      const avgHargaKP = mKpQty > 0 ? Math.round(mKpHrg / mKpQty) : 0;
+      const syncedAvg = avgPrices?.[mKey];
+      const avgHargaCK = syncedAvg?.ck && syncedAvg.ck > 0 ? syncedAvg.ck : (mCkQty > 0 ? Math.round(mCkHrg / mCkQty) : 0);
+      const avgHargaWP = syncedAvg?.wp && syncedAvg.wp > 0 ? syncedAvg.wp : (mWpQty > 0 ? Math.round(mWpHrg / mWpQty) : 0);
+      const avgHargaDP = syncedAvg?.dp && syncedAvg.dp > 0 ? syncedAvg.dp : (mDpQty > 0 ? Math.round(mDpHrg / mDpQty) : (mKey === '2026-02' ? 1794 : 0));
+      const avgHargaKP = syncedAvg?.kp && syncedAvg.kp > 0 ? syncedAvg.kp : (mKpQty > 0 ? Math.round(mKpHrg / mKpQty) : 0);
 
       const syncedPo = poPrices?.[mKey];
       const poHargaWP = syncedPo?.wp && syncedPo.wp > 0 ? syncedPo.wp : (['2025-12', '2026-01'].includes(mKey) ? 1797 : ['2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07'].includes(mKey) ? 1814 : avgHargaWP);

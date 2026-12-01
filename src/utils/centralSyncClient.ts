@@ -8,6 +8,7 @@ export interface CentralSyncResponse {
   entries?: FuelEntry[];
   steamData?: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   rowCount?: number;
   mergeMode?: 'replace' | 'merge';
   error?: string;
@@ -54,6 +55,7 @@ export async function saveCentralDataToServer(payload: {
   entries: FuelEntry[];
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
+  avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
   lastSyncedAt?: string | null;
   mergeMode?: 'replace' | 'merge';
 }): Promise<{ success: boolean; rowCount?: number; lastUpdated?: number; error?: string }> {
@@ -80,6 +82,21 @@ export async function saveCentralConfigToServer(payload: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`Status ${res.status}`);
+    return await res.json();
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function refreshCentralFromServer(sheetUrl?: string): Promise<CentralSyncResponse & { updated?: boolean }> {
+  try {
+    const res = await fetch('/api/sync/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ sheetUrl }),
     });
     if (!res.ok) throw new Error(`Status ${res.status}`);
     return await res.json();
