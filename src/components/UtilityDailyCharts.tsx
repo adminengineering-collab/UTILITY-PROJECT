@@ -2,14 +2,18 @@ import React, { useMemo, useState, useEffect } from 'react';
 import {
   ResponsiveContainer,
   BarChart,
+  ComposedChart,
   Bar,
+  Line,
+  Cell,
+  ReferenceLine,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
   Legend,
 } from 'recharts';
-import { Droplets, Zap, Wind, ArrowUpDown, Calendar, TrendingUp, TrendingDown } from 'lucide-react';
+import { Droplets, Zap, Wind, ArrowUpDown, Calendar, TrendingUp, TrendingDown, BarChart3 } from 'lucide-react';
 import { UtilityDailyRecord } from '../types/boiler';
 import { formatNumber, formatRupiah, formatDisplayDate } from '../utils/calculations';
 
@@ -36,12 +40,186 @@ const MONTH_NAMES: Record<string, string> = {
   '12': 'Desember',
 };
 
+const MONTH_SHORT_LABELS: Record<string, string> = {
+  '01': 'JAN',
+  '02': 'FEB',
+  '03': 'MAR',
+  '04': 'APR',
+  '05': 'MEI',
+  '06': 'JUN',
+  '07': 'JUL',
+  '08': 'AGU',
+  '09': 'SEP',
+  '10': 'OKT',
+  '11': 'NOV',
+  '12': 'DES',
+};
+
 const formatMonthLabel = (ym: string) => {
   const [year, month] = ym.split('-');
   if (year && month && MONTH_NAMES[month]) {
     return `${MONTH_NAMES[month]} ${year}`;
   }
   return ym;
+};
+
+const formatShortMonth = (ym: string, multiYear: boolean) => {
+  const [year, month] = ym.split('-');
+  const short = MONTH_SHORT_LABELS[month] || month;
+  return multiYear && year ? `${short} '${year.slice(2)}` : short;
+};
+
+interface MonthlyUtilityItem {
+  ym: string;
+  shortMonth: string;
+  monthLabel: string;
+  days: number;
+  totalQty: number;
+  totalRp: number;
+  avgQty: number;
+  avgRp: number;
+}
+
+interface MonthlyUtilitySeries {
+  list: MonthlyUtilityItem[];
+  overallAvgQty: number;
+  overallAvgRp: number;
+  highest: MonthlyUtilityItem | null;
+  lowest: MonthlyUtilityItem | null;
+  hasData: boolean;
+}
+
+function buildMonthlyUtilitySeries(
+  records: UtilityDailyRecord[],
+  qtyKey: 'listrikKwh' | 'airM3' | 'udaraM3',
+  rpKey: 'listrikRp' | 'airRp' | 'udaraRp',
+  monthKeys: string[],
+  multiYear: boolean
+): MonthlyUtilitySeries {
+  const acc: Record<string, { days: number; totalQty: number; totalRp: number }> = {};
+  monthKeys.forEach((m) => {
+    acc[m] = { days: 0, totalQty: 0, totalRp: 0 };
+  });
+
+  records.forEach((r) => {
+    const ym = r.tanggal.substring(0, 7);
+    if (!acc[ym]) acc[ym] = { days: 0, totalQty: 0, totalRp: 0 };
+    const qty = Number(r[qtyKey] || 0);
+    const rp = Number(r[rpKey] || 0);
+    if (qty > 0 || rp > 0) {
+      acc[ym].days += 1;
+      acc[ym].totalQty += qty;
+      acc[ym].totalRp += rp;
+    }
+  });
+
+  const list: MonthlyUtilityItem[] = Object.keys(acc)
+    .sort()
+    .map((ym) => {
+      const a = acc[ym];
+      return {
+        ym,
+        shortMonth: formatShortMonth(ym, multiYear),
+        monthLabel: formatMonthLabel(ym),
+        days: a.days,
+        totalQty: a.totalQty,
+        totalRp: a.totalRp,
+        avgQty: a.days > 0 ? Math.round(a.totalQty / a.days) : 0,
+        avgRp: a.days > 0 ? Math.round(a.totalRp / a.days) : 0,
+      };
+    });
+
+  const valid = list.filter((item) => item.avgQty > 0);
+  if (valid.length === 0) {
+    return {
+      list,
+      overallAvgQty: 0,
+      overallAvgRp: 0,
+      highest: null,
+      lowest: null,
+      hasData: false,
+    };
+  }
+
+  let highest = valid[0];
+  let lowest = valid[0];
+  valid.forEach((item) => {
+    if (item.avgQty > highest.avgQty) highest = item;
+    if (item.avgQty < lowest.avgQty) lowest = item;
+  });
+
+  const sumAvgQty = valid.reduce((s, x) => s + x.avgQty, 0);
+  const sumAvgRp = valid.reduce((s, x) => s + x.avgRp, 0);
+
+  return {
+    list,
+    overallAvgQty: Math.round(sumAvgQty / valid.length),
+    overallAvgRp: Math.round(sumAvgRp / valid.length),
+    highest,
+    lowest,
+    hasData: true,
+  };
+}
+
+interface MonthlyUtilityTooltipProps {
+  active?: boolean;
+  payload?: any[];
+  unit: string;
+  barLabel: string;
+  lineMode: 'qty' | 'rp';
+  barColor: string;
+}
+
+const MonthlyUtilityTooltip: React.FC<MonthlyUtilityTooltipProps> = ({
+  active,
+  payload,
+  unit,
+  barLabel,
+  lineMode,
+  barColor,
+}) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const item = payload[0]?.payload as MonthlyUtilityItem | undefined;
+  if (!item) return null;
+
+  return (
+    <div className="bg-slate-900 text-white rounded-lg shadow-xl border border-slate-700 p-3 min-w-[220px] text-[11px]">
+      <div className="font-bold text-white pb-1.5 mb-1.5 border-b border-slate-700 flex items-center justify-between gap-3">
+        <span>{item.monthLabel}</span>
+        <span className="font-mono text-[10px] text-slate-400">{item.days} hari data</span>
+      </div>
+      <div className="space-y-1 font-mono">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-300 flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-xs inline-block" style={{ backgroundColor: barColor }} />
+            {barLabel}
+          </span>
+          <span className="font-bold text-white">
+            {formatNumber(item.avgQty)} {unit}/hr
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-300 flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full inline-block bg-slate-200" />
+            {lineMode === 'rp' ? 'Rata-rata Biaya' : 'Total Pemakaian'}
+          </span>
+          <span className="font-bold text-slate-100">
+            {lineMode === 'rp'
+              ? `${formatRupiah(item.avgRp)}/hr`
+              : `${formatNumber(item.totalQty)} ${unit}`}
+          </span>
+        </div>
+        <div className="pt-1 mt-1 border-t border-slate-700 flex items-center justify-between gap-4 text-[10px]">
+          <span className="text-slate-400">
+            {lineMode === 'rp' ? 'Total Biaya Bulan' : 'Rata-rata Biaya/hr'}
+          </span>
+          <span className="text-amber-300 font-semibold">
+            {lineMode === 'rp' ? formatRupiah(item.totalRp) : formatRupiah(item.avgRp)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 const formatCompactRp = (val: number) => {
@@ -187,6 +365,7 @@ export const UtilityDailyCharts: React.FC<UtilityDailyChartsProps> = ({
   lastSyncedAt,
 }) => {
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [monthlyLineMode, setMonthlyLineMode] = useState<'qty' | 'rp'>('qty');
 
   const allRecords = useMemo(() => {
     return Object.values(utilityData || {})
@@ -257,6 +436,17 @@ export const UtilityDailyCharts: React.FC<UtilityDailyChartsProps> = ({
   const airStats = useMemo(() => computeStats(chartRows, 'airM3', 'airRp'), [chartRows]);
   const listrikStats = useMemo(() => computeStats(chartRows, 'listrikKwh', 'listrikRp'), [chartRows]);
   const udaraStats = useMemo(() => computeStats(chartRows, 'udaraM3', 'udaraRp'), [chartRows]);
+
+  const monthlyUtilityStats = useMemo(() => {
+    const monthKeys = availableMonths.map((m) => m.ym);
+    const years = new Set(monthKeys.map((k) => k.split('-')[0]));
+    const multiYear = years.size > 1;
+    return {
+      listrik: buildMonthlyUtilitySeries(allRecords, 'listrikKwh', 'listrikRp', monthKeys, multiYear),
+      air: buildMonthlyUtilitySeries(allRecords, 'airM3', 'airRp', monthKeys, multiYear),
+      udara: buildMonthlyUtilitySeries(allRecords, 'udaraM3', 'udaraRp', monthKeys, multiYear),
+    };
+  }, [allRecords, availableMonths]);
 
   const activePeriodLabel = useMemo(() => {
     if (dateFilterPreset === 'LATEST' && chartRows.length > 0) {
@@ -738,6 +928,398 @@ export const UtilityDailyCharts: React.FC<UtilityDailyChartsProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      {/* MONTHLY AVERAGE BAR & LINE CHARTS: 1. LISTRIK, 2. AIR, 3. UDARA */}
+      <div className="space-y-3 pt-2">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight uppercase flex items-center gap-2">
+              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-900 text-white">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+              <span>Grafik Batang &amp; Garis Rata-Rata Pemakaian Per Bulan</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Rata-rata pemakaian harian tiap bulan untuk <strong>1. Listrik</strong>, <strong>2. Air</strong>, dan <strong>3. Udara</strong> beserta tren garis bulanan
+            </p>
+          </div>
+          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setMonthlyLineMode('qty')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                monthlyLineMode === 'qty'
+                  ? 'bg-white text-slate-900 font-bold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Garis: Pemakaian
+            </button>
+            <button
+              type="button"
+              onClick={() => setMonthlyLineMode('rp')}
+              className={`px-2.5 py-1 text-xs rounded-md transition-colors ${
+                monthlyLineMode === 'rp'
+                  ? 'bg-white text-slate-900 font-bold shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Garis: Harga (Rp)
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Card 1: 1. LISTRIK */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-2 border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-amber-500" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    1. Rata-Rata Listrik / Bulan
+                  </h4>
+                </div>
+                <span className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                  kWh / hari
+                </span>
+              </div>
+            </div>
+
+            {!monthlyUtilityStats.listrik.hasData ? (
+              <div className="h-60 flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500 px-4 text-center">
+                Belum ada data pemakaian listrik bulanan.
+              </div>
+            ) : (
+              <div className="h-60 min-h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={monthlyUtilityStats.listrik.list} margin={{ top: 10, right: monthlyLineMode === 'rp' ? 8 : 6, left: -6, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="shortMonth" tick={{ fontSize: 10, fill: '#475569', fontWeight: 600 }} interval={0} />
+                    <YAxis
+                      yAxisId="qty"
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(v) => formatCompactQty(Number(v) || 0)}
+                      domain={[0, 'auto']}
+                      width={42}
+                    />
+                    {monthlyLineMode === 'rp' && (
+                      <YAxis
+                        yAxisId="rp"
+                        orientation="right"
+                        tick={{ fontSize: 9, fill: '#334155' }}
+                        tickFormatter={(v) => formatCompactRp(Number(v) || 0)}
+                        domain={[0, 'auto']}
+                        width={46}
+                      />
+                    )}
+                    <Tooltip
+                      content={
+                        <MonthlyUtilityTooltip
+                          unit="kWh"
+                          barLabel="Avg Listrik"
+                          lineMode={monthlyLineMode}
+                          barColor="#f59e0b"
+                        />
+                      }
+                    />
+                    <ReferenceLine
+                      yAxisId="qty"
+                      y={monthlyUtilityStats.listrik.overallAvgQty}
+                      stroke="#94a3b8"
+                      strokeDasharray="4 4"
+                    />
+                    <Bar
+                      yAxisId="qty"
+                      dataKey="avgQty"
+                      name="Rata-Rata Listrik (kWh/hr)"
+                      radius={[4, 4, 0, 0]}
+                    >
+                      {monthlyUtilityStats.listrik.list.map((entry, idx) => (
+                        <Cell
+                          key={`avg-listrik-${idx}`}
+                          fill={
+                            entry.avgQty === monthlyUtilityStats.listrik.highest?.avgQty && entry.avgQty > 0
+                              ? '#b45309'
+                              : entry.avgQty === monthlyUtilityStats.listrik.lowest?.avgQty && entry.avgQty > 0
+                              ? '#fcd34d'
+                              : '#f59e0b'
+                          }
+                        />
+                      ))}
+                    </Bar>
+                    <Line
+                      yAxisId={monthlyLineMode === 'rp' ? 'rp' : 'qty'}
+                      type="monotone"
+                      dataKey={monthlyLineMode === 'rp' ? 'avgRp' : 'avgQty'}
+                      name={monthlyLineMode === 'rp' ? 'Avg Harga (Rp/hr)' : 'Garis Tren (kWh/hr)'}
+                      stroke="#0f172a"
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: '#0f172a', stroke: '#ffffff', strokeWidth: 1.2 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="mt-3 pt-2.5 border-t border-slate-100 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1.5 font-mono">
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-rose-50 border border-rose-200 text-rose-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔺 TERTINGGI:</span>
+                  <strong className="text-rose-900">{monthlyUtilityStats.listrik.highest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-rose-700">
+                  {monthlyUtilityStats.listrik.highest ? `${formatNumber(monthlyUtilityStats.listrik.highest.avgQty)} kWh/hr` : '-'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔻 TERENDAH:</span>
+                  <strong className="text-emerald-900">{monthlyUtilityStats.listrik.lowest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-emerald-700">
+                  {monthlyUtilityStats.listrik.lowest ? `${formatNumber(monthlyUtilityStats.listrik.lowest.avgQty)} kWh/hr` : '-'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 2: 2. AIR */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-2 border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-2">
+                  <Droplets className="w-4 h-4 text-sky-500" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    2. Rata-Rata Air / Bulan
+                  </h4>
+                </div>
+                <span className="text-[10px] font-bold text-sky-800 bg-sky-50 border border-sky-200 px-1.5 py-0.5 rounded">
+                  M³ / hari
+                </span>
+              </div>
+            </div>
+
+            {!monthlyUtilityStats.air.hasData ? (
+              <div className="h-60 flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500 px-4 text-center">
+                Belum ada data pemakaian air bulanan.
+              </div>
+            ) : (
+              <div className="h-60 min-h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={monthlyUtilityStats.air.list} margin={{ top: 10, right: monthlyLineMode === 'rp' ? 8 : 6, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="shortMonth" tick={{ fontSize: 10, fill: '#475569', fontWeight: 600 }} interval={0} />
+                    <YAxis
+                      yAxisId="qty"
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(v) => formatCompactQty(Number(v) || 0)}
+                      domain={[0, 'auto']}
+                      width={38}
+                    />
+                    {monthlyLineMode === 'rp' && (
+                      <YAxis
+                        yAxisId="rp"
+                        orientation="right"
+                        tick={{ fontSize: 9, fill: '#334155' }}
+                        tickFormatter={(v) => formatCompactRp(Number(v) || 0)}
+                        domain={[0, 'auto']}
+                        width={46}
+                      />
+                    )}
+                    <Tooltip
+                      content={
+                        <MonthlyUtilityTooltip
+                          unit="M³"
+                          barLabel="Avg Air"
+                          lineMode={monthlyLineMode}
+                          barColor="#0ea5e9"
+                        />
+                      }
+                    />
+                    <ReferenceLine
+                      yAxisId="qty"
+                      y={monthlyUtilityStats.air.overallAvgQty}
+                      stroke="#94a3b8"
+                      strokeDasharray="4 4"
+                    />
+                    <Bar
+                      yAxisId="qty"
+                      dataKey="avgQty"
+                      name="Rata-Rata Air (M³/hr)"
+                      radius={[4, 4, 0, 0]}
+                    >
+                      {monthlyUtilityStats.air.list.map((entry, idx) => (
+                        <Cell
+                          key={`avg-air-${idx}`}
+                          fill={
+                            entry.avgQty === monthlyUtilityStats.air.highest?.avgQty && entry.avgQty > 0
+                              ? '#0369a1'
+                              : entry.avgQty === monthlyUtilityStats.air.lowest?.avgQty && entry.avgQty > 0
+                              ? '#7dd3fc'
+                              : '#0ea5e9'
+                          }
+                        />
+                      ))}
+                    </Bar>
+                    <Line
+                      yAxisId={monthlyLineMode === 'rp' ? 'rp' : 'qty'}
+                      type="monotone"
+                      dataKey={monthlyLineMode === 'rp' ? 'avgRp' : 'avgQty'}
+                      name={monthlyLineMode === 'rp' ? 'Avg Harga (Rp/hr)' : 'Garis Tren (M³/hr)'}
+                      stroke="#0f172a"
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: '#0f172a', stroke: '#ffffff', strokeWidth: 1.2 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="mt-3 pt-2.5 border-t border-slate-100 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1.5 font-mono">
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-rose-50 border border-rose-200 text-rose-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔺 TERTINGGI:</span>
+                  <strong className="text-rose-900">{monthlyUtilityStats.air.highest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-rose-700">
+                  {monthlyUtilityStats.air.highest ? `${formatNumber(monthlyUtilityStats.air.highest.avgQty)} M³/hr` : '-'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔻 TERENDAH:</span>
+                  <strong className="text-emerald-900">{monthlyUtilityStats.air.lowest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-emerald-700">
+                  {monthlyUtilityStats.air.lowest ? `${formatNumber(monthlyUtilityStats.air.lowest.avgQty)} M³/hr` : '-'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 3: 3. UDARA */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-2 border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-2">
+                  <Wind className="w-4 h-4 text-teal-600" />
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                    3. Rata-Rata Udara / Bulan
+                  </h4>
+                </div>
+                <span className="text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                  M³ / hari
+                </span>
+              </div>
+            </div>
+
+            {!monthlyUtilityStats.udara.hasData ? (
+              <div className="h-60 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-teal-200 bg-teal-50/40 px-4 text-center">
+                <Wind className="w-6 h-6 text-teal-500" />
+                <div className="text-xs font-bold text-slate-800">Data Udara / Angin Belum Terisi</div>
+                <p className="text-[11px] text-slate-500">
+                  Grafik batang &amp; garis bulanan akan tampil otomatis begitu kolom <strong>PEMAKAIAN ANGIN (M3)</strong> diisi di Google Spreadsheet.
+                </p>
+              </div>
+            ) : (
+              <div className="h-60 min-h-[240px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={monthlyUtilityStats.udara.list} margin={{ top: 10, right: monthlyLineMode === 'rp' ? 8 : 6, left: -10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="shortMonth" tick={{ fontSize: 10, fill: '#475569', fontWeight: 600 }} interval={0} />
+                    <YAxis
+                      yAxisId="qty"
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(v) => formatCompactQty(Number(v) || 0)}
+                      domain={[0, 'auto']}
+                      width={38}
+                    />
+                    {monthlyLineMode === 'rp' && (
+                      <YAxis
+                        yAxisId="rp"
+                        orientation="right"
+                        tick={{ fontSize: 9, fill: '#334155' }}
+                        tickFormatter={(v) => formatCompactRp(Number(v) || 0)}
+                        domain={[0, 'auto']}
+                        width={46}
+                      />
+                    )}
+                    <Tooltip
+                      content={
+                        <MonthlyUtilityTooltip
+                          unit="M³"
+                          barLabel="Avg Udara"
+                          lineMode={monthlyLineMode}
+                          barColor="#14b8a6"
+                        />
+                      }
+                    />
+                    <ReferenceLine
+                      yAxisId="qty"
+                      y={monthlyUtilityStats.udara.overallAvgQty}
+                      stroke="#94a3b8"
+                      strokeDasharray="4 4"
+                    />
+                    <Bar
+                      yAxisId="qty"
+                      dataKey="avgQty"
+                      name="Rata-Rata Udara (M³/hr)"
+                      radius={[4, 4, 0, 0]}
+                    >
+                      {monthlyUtilityStats.udara.list.map((entry, idx) => (
+                        <Cell
+                          key={`avg-udara-${idx}`}
+                          fill={
+                            entry.avgQty === monthlyUtilityStats.udara.highest?.avgQty && entry.avgQty > 0
+                              ? '#0f766e'
+                              : entry.avgQty === monthlyUtilityStats.udara.lowest?.avgQty && entry.avgQty > 0
+                              ? '#5eead4'
+                              : '#14b8a6'
+                          }
+                        />
+                      ))}
+                    </Bar>
+                    <Line
+                      yAxisId={monthlyLineMode === 'rp' ? 'rp' : 'qty'}
+                      type="monotone"
+                      dataKey={monthlyLineMode === 'rp' ? 'avgRp' : 'avgQty'}
+                      name={monthlyLineMode === 'rp' ? 'Avg Harga (Rp/hr)' : 'Garis Tren (M³/hr)'}
+                      stroke="#0f172a"
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: '#0f172a', stroke: '#ffffff', strokeWidth: 1.2 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+
+            <div className="mt-3 pt-2.5 border-t border-slate-100 p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1.5 font-mono">
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-rose-50 border border-rose-200 text-rose-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔺 TERTINGGI:</span>
+                  <strong className="text-rose-900">{monthlyUtilityStats.udara.highest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-rose-700">
+                  {monthlyUtilityStats.udara.highest ? `${formatNumber(monthlyUtilityStats.udara.highest.avgQty)} M³/hr` : '-'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-950">
+                <span className="font-bold flex items-center gap-1">
+                  <span>🔻 TERENDAH:</span>
+                  <strong className="text-emerald-900">{monthlyUtilityStats.udara.lowest?.monthLabel || '-'}</strong>
+                </span>
+                <span className="font-extrabold text-emerald-700">
+                  {monthlyUtilityStats.udara.lowest ? `${formatNumber(monthlyUtilityStats.udara.lowest.avgQty)} M³/hr` : '-'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   );
