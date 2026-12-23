@@ -1,4 +1,4 @@
-import { FuelEntry } from '../types/boiler';
+import { FuelEntry, UtilityDailyRecord } from '../types/boiler';
 
 export interface CentralSyncResponse {
   success: boolean;
@@ -9,6 +9,7 @@ export interface CentralSyncResponse {
   steamData?: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
   avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
+  utilityData?: Record<string, UtilityDailyRecord>;
   rowCount?: number;
   mergeMode?: 'replace' | 'merge';
   error?: string;
@@ -56,6 +57,7 @@ export async function saveCentralDataToServer(payload: {
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
   avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
+  utilityData?: Record<string, UtilityDailyRecord>;
   lastSyncedAt?: string | null;
   mergeMode?: 'replace' | 'merge';
 }): Promise<{ success: boolean; rowCount?: number; lastUpdated?: number; error?: string }> {

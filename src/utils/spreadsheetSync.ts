@@ -1,4 +1,4 @@
-import { FuelEntry, FuelType } from '../types/boiler';
+import { FuelEntry, FuelType, UtilityDailyRecord } from '../types/boiler';
 import { FUEL_TYPES } from '../data/initialData';
 
 export interface ParseResult {
@@ -6,6 +6,7 @@ export interface ParseResult {
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
   avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
+  utilityData?: Record<string, UtilityDailyRecord>;
   summary: {
     rowCount: number;
     datesFound: string[];
@@ -400,6 +401,7 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
   const errors: string[] = [];
   const entries: FuelEntry[] = [];
   const steamData: Record<string, number> = {};
+  const utilityData: Record<string, UtilityDailyRecord> = {};
   const fuelCounts: Record<string, number> = {
     'CANGKANG': 0,
     'WOOD PELLET': 0,
@@ -474,10 +476,27 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
           steamData[d] = Number(val) || 0;
         });
 
+        if (json.utilityData && typeof json.utilityData === 'object') {
+          Object.entries(json.utilityData).forEach(([d, val]: [string, any]) => {
+            if (val && typeof val === 'object') {
+              utilityData[d] = {
+                tanggal: d,
+                airM3: cleanNumber(val.airM3),
+                airRp: cleanNumber(val.airRp),
+                listrikKwh: cleanNumber(val.listrikKwh),
+                listrikRp: cleanNumber(val.listrikRp),
+                udaraM3: cleanNumber(val.udaraM3),
+                udaraRp: cleanNumber(val.udaraRp),
+              };
+            }
+          });
+        }
+
         if (entries.length > 0) {
           return {
             entries,
             steamData,
+            utilityData,
             summary: {
               rowCount: entries.length,
               datesFound: Array.from(datesSet).sort(),
@@ -494,11 +513,39 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     }
   }
 
-  const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  // Split raw CSV/TSV text into logical rows respecting quoted multiline cells (RFC 4180)
+  const splitRecords = (text: string): string[] => {
+    const records: string[] = [];
+    let current = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '"') {
+        if (inQuotes && text[i + 1] === '"') {
+          current += '""';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+          current += ch;
+        }
+      } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        if (current.trim().length > 0) records.push(current);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim().length > 0) records.push(current);
+    return records;
+  };
+
+  const lines = splitRecords(rawText);
   if (lines.length === 0) {
     return {
       entries: [],
       steamData: {},
+      utilityData: {},
       summary: { rowCount: 0, datesFound: [], fuelCounts, totalKonsumsi: 0, totalHarga: 0 },
       errors: ['Tidak ada baris yang ditemukan.'],
     };
@@ -513,27 +560,32 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     delimiter = ';';
   }
 
-  // Helper to split row handling quotes
+  // Helper to split row handling quotes and embedded newlines
   const splitRow = (line: string): string[] => {
     if (delimiter === '\t') {
-      return line.split('\t').map((c) => c.replace(/^"|"$/g, '').trim());
+      return line.split('\t').map((c) => c.replace(/^"|"$/g, '').replace(/\s+/g, ' ').trim());
     }
-    // Simple CSV parser supporting quotes
+    // RFC-4180 CSV parser supporting quotes and escaped quotes
     const result: string[] = [];
     let current = '';
     let inQuotes = false;
     for (let i = 0; i < line.length; i++) {
       const char = line[i];
       if (char === '"') {
-        inQuotes = !inQuotes;
+        if (inQuotes && line[i + 1] === '"') {
+          current += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
       } else if (char === delimiter && !inQuotes) {
-        result.push(current.trim().replace(/^"|"$/g, ''));
+        result.push(current.replace(/\s+/g, ' ').trim().replace(/^"|"$/g, ''));
         current = '';
       } else {
         current += char;
       }
     }
-    result.push(current.trim().replace(/^"|"$/g, ''));
+    result.push(current.replace(/\s+/g, ' ').trim().replace(/^"|"$/g, ''));
     return result;
   };
 
@@ -575,10 +627,16 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     poWoodPelletHarga: -1,
     poCangkangHarga: -1,
     poDustPelletHarga: -1,
+    airM3: -1,
+    airRp: -1,
+    listrikKwh: -1,
+    listrikRp: -1,
+    udaraM3: -1,
+    udaraRp: -1,
   };
 
   for (let i = 0; i < Math.min(lines.length, 5); i++) {
-    const cols = splitRow(lines[i]).map((c) => c.toUpperCase());
+    const cols = splitRow(lines[i]).map((c) => c.replace(/\s+/g, ' ').trim().toUpperCase());
     const hasPt = cols.some((c) => c.includes('NAMA PT') || c.includes('VENDOR') || c.includes('PT') || c.includes('SUPPLIER'));
     const hasBahan = cols.some((c) => c.includes('BAHAN') || c.includes('FUEL') || c.includes('PELLET') || c.includes('CANGKANG'));
     const hasTgl = cols.some((c) => c.includes('TANGGAL') || c.includes('DATE'));
@@ -644,6 +702,18 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
           matrixColMap.poCangkangHarga = idx;
         } else if (col.includes('PO') && col.includes('DUST')) {
           matrixColMap.poDustPelletHarga = idx;
+        } else if (col.includes('AIR') && (col.includes('HARGA') || col.includes('RP'))) {
+          matrixColMap.airRp = idx;
+        } else if (col.includes('AIR') && !col.includes('HARGA') && !col.includes('RP')) {
+          matrixColMap.airM3 = idx;
+        } else if (col.includes('LISTRIK') && (col.includes('HARGA') || col.includes('RP'))) {
+          matrixColMap.listrikRp = idx;
+        } else if (col.includes('LISTRIK') && !col.includes('HARGA') && !col.includes('RP')) {
+          matrixColMap.listrikKwh = idx;
+        } else if ((col.includes('ANGIN') || col.includes('UDARA')) && (col.includes('HARGA') || col.includes('RP'))) {
+          matrixColMap.udaraRp = idx;
+        } else if ((col.includes('ANGIN') || col.includes('UDARA')) && !col.includes('HARGA') && !col.includes('RP')) {
+          matrixColMap.udaraM3 = idx;
         }
       });
       break;
@@ -723,6 +793,25 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
         if (avgWp > 0) { avgMonthlyAcc[mKey].wpSum += avgWp; avgMonthlyAcc[mKey].wpCount += 1; }
         if (avgDp > 0) { avgMonthlyAcc[mKey].dpSum += avgDp; avgMonthlyAcc[mKey].dpCount += 1; }
         if (avgKp > 0) { avgMonthlyAcc[mKey].kpSum += avgKp; avgMonthlyAcc[mKey].kpCount += 1; }
+      }
+
+      // Extract daily utility usage and cost (Air, Listrik, Angin/Udara)
+      const airM3 = matrixColMap.airM3 >= 0 ? cleanNumber(rawCols[matrixColMap.airM3]) : 0;
+      const airRp = matrixColMap.airRp >= 0 ? cleanNumber(rawCols[matrixColMap.airRp]) : 0;
+      const listrikKwh = matrixColMap.listrikKwh >= 0 ? cleanNumber(rawCols[matrixColMap.listrikKwh]) : 0;
+      const listrikRp = matrixColMap.listrikRp >= 0 ? cleanNumber(rawCols[matrixColMap.listrikRp]) : 0;
+      const udaraM3 = matrixColMap.udaraM3 >= 0 ? cleanNumber(rawCols[matrixColMap.udaraM3]) : 0;
+      const udaraRp = matrixColMap.udaraRp >= 0 ? cleanNumber(rawCols[matrixColMap.udaraRp]) : 0;
+      if (airM3 > 0 || airRp > 0 || listrikKwh > 0 || listrikRp > 0 || udaraM3 > 0 || udaraRp > 0) {
+        utilityData[parsedDate] = {
+          tanggal: parsedDate,
+          airM3,
+          airRp,
+          listrikKwh,
+          listrikRp,
+          udaraM3,
+          udaraRp,
+        };
       }
 
       // Read exact TOTAL HARGA (Rp) if present in matrix column 2 or designated column
@@ -981,6 +1070,7 @@ export function parseSpreadsheetText(rawText: string): ParseResult {
     steamData,
     poPrices,
     avgPrices,
+    utilityData,
     summary: {
       rowCount: entries.length,
       datesFound: Array.from(datesSet).sort(),

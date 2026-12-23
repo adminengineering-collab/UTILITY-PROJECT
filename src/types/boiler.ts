@@ -18,6 +18,16 @@ export interface DaySteamData {
   steamOut: number; // Ton steam produced
 }
 
+export interface UtilityDailyRecord {
+  tanggal: string; // Format YYYY-MM-DD
+  airM3: number; // Pemakaian Air (M3)
+  airRp: number; // Harga Pemakaian Air (Rp)
+  listrikKwh: number; // Pemakaian Listrik (kWh)
+  listrikRp: number; // Harga Pemakaian Listrik (Rp)
+  udaraM3: number; // Pemakaian Angin / Udara (M3)
+  udaraRp: number; // Harga Pemakaian Angin / Udara (Rp)
+}
+
 export interface DailyFuelSummary {
   tanggal: string;
   displayTanggal: string;

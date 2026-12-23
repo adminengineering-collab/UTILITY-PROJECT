@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { FuelEntry, DailyFuelSummary } from './types/boiler';
+import { FuelEntry, DailyFuelSummary, UtilityDailyRecord } from './types/boiler';
 import { INITIAL_ENTRIES, INITIAL_STEAM_DATA, DEFAULT_GOOGLE_SHEET_URL } from './data/initialData';
 import { calculateDailySummaries, formatDisplayDate, parseDateToIso, formatNumber } from './utils/calculations';
 import { convertToGoogleSheetsCsvUrl, parseSpreadsheetText, fetchSpreadsheetContent } from './utils/spreadsheetSync';
@@ -9,6 +9,7 @@ import { CentralRealtimeSyncBanner } from './components/CentralRealtimeSyncBanne
 import { MetricCards } from './components/MetricCards';
 import { DailyCostBreakdown } from './components/DailyCostBreakdown';
 import { ChartsSection } from './components/ChartsSection';
+import { UtilityDailyCharts } from './components/UtilityDailyCharts';
 import { SpreadsheetTable } from './components/SpreadsheetTable';
 import { AddRecordModal } from './components/AddRecordModal';
 import { AuditExportModal } from './components/AuditExportModal';
@@ -82,6 +83,16 @@ export default function App() {
   const [avgPrices, setAvgPrices] = useState<Record<string, { ck: number; wp: number; dp: number; kp: number }>>(() => {
     try {
       const saved = localStorage.getItem('taco_boiler_avg_prices_v1');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  const [utilityData, setUtilityData] = useState<Record<string, UtilityDailyRecord>>(() => {
+    try {
+      const saved = localStorage.getItem('taco_boiler_utility_data_v1');
       if (saved) return JSON.parse(saved);
     } catch {
       // ignore
@@ -185,6 +196,14 @@ export default function App() {
             setAvgPrices(central.avgPrices);
             try {
               localStorage.setItem('taco_boiler_avg_prices_v1', JSON.stringify(central.avgPrices));
+            } catch {
+              // ignore
+            }
+          }
+          if (central.utilityData && Object.keys(central.utilityData).length > 0) {
+            setUtilityData(central.utilityData);
+            try {
+              localStorage.setItem('taco_boiler_utility_data_v1', JSON.stringify(central.utilityData));
             } catch {
               // ignore
             }
@@ -477,6 +496,7 @@ export default function App() {
       let nextSteam: Record<string, number> = {};
       let nextPoPrices: Record<string, { wp: number; ck: number; dp: number }> | undefined;
       let nextAvgPrices: Record<string, { ck: number; wp: number; dp: number; kp: number }> | undefined;
+      let nextUtilityData: Record<string, UtilityDailyRecord> | undefined;
       let syncedViaServer = false;
 
       // Prefer server-side fetch for Google Sheets URLs (no CORS issues, shares state across devices)
@@ -487,6 +507,7 @@ export default function App() {
           nextSteam = serverRes.steamData || {};
           nextPoPrices = serverRes.poPrices;
           nextAvgPrices = serverRes.avgPrices;
+          nextUtilityData = serverRes.utilityData;
           if (serverRes.lastUpdated) {
             lastServerUpdatedRef.current = serverRes.lastUpdated;
           }
@@ -511,6 +532,7 @@ export default function App() {
         nextSteam = parseResult.steamData;
         nextPoPrices = parseResult.poPrices;
         nextAvgPrices = parseResult.avgPrices;
+        nextUtilityData = parseResult.utilityData;
       }
 
       const durationMs = Date.now() - startTime;
@@ -551,6 +573,14 @@ export default function App() {
           // ignore
         }
       }
+      if (nextUtilityData && Object.keys(nextUtilityData).length > 0) {
+        setUtilityData(nextUtilityData);
+        try {
+          localStorage.setItem('taco_boiler_utility_data_v1', JSON.stringify(nextUtilityData));
+        } catch {
+          // ignore
+        }
+      }
 
       // Only reset date filter on explicit manual sync when user requested reset
       if (!isSilent && dateFilterPreset === 'ALL') {
@@ -580,6 +610,7 @@ export default function App() {
           steamData: nextSteam,
           poPrices: nextPoPrices,
           avgPrices: nextAvgPrices,
+          utilityData: nextUtilityData,
           lastSyncedAt: timestamp,
           mergeMode,
         }).then((res) => {
@@ -664,6 +695,14 @@ export default function App() {
               setAvgPrices(fresh.avgPrices);
               try {
                 localStorage.setItem('taco_boiler_avg_prices_v1', JSON.stringify(fresh.avgPrices));
+              } catch {
+                // ignore
+              }
+            }
+            if (fresh.utilityData && Object.keys(fresh.utilityData).length > 0) {
+              setUtilityData(fresh.utilityData);
+              try {
+                localStorage.setItem('taco_boiler_utility_data_v1', JSON.stringify(fresh.utilityData));
               } catch {
                 // ignore
               }
@@ -1006,6 +1045,13 @@ export default function App() {
               isSyncing={isSyncing}
               lastSyncedAt={lastSyncedAt}
             />
+            <UtilityDailyCharts
+              utilityData={utilityData}
+              filterStartDate={startDate}
+              filterEndDate={endDate}
+              dateFilterPreset={dateFilterPreset}
+              lastSyncedAt={lastSyncedAt}
+            />
           </div>
         )}
 
@@ -1021,6 +1067,13 @@ export default function App() {
               onUpdateDailyFuel={handleUpdateDailyFuel}
               onPerformSync={() => handlePerformSync(false)}
               isSyncing={isSyncing}
+              lastSyncedAt={lastSyncedAt}
+            />
+            <UtilityDailyCharts
+              utilityData={utilityData}
+              filterStartDate={startDate}
+              filterEndDate={endDate}
+              dateFilterPreset={dateFilterPreset}
               lastSyncedAt={lastSyncedAt}
             />
             <DailyCostBreakdown

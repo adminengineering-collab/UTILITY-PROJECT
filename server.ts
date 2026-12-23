@@ -19,6 +19,7 @@ interface CentralSyncData {
   steamData: Record<string, number>;
   poPrices?: Record<string, { wp: number; ck: number; dp: number }>;
   avgPrices?: Record<string, { ck: number; wp: number; dp: number; kp: number }>;
+  utilityData?: Record<string, any>;
   rowCount: number;
   mergeMode: 'replace' | 'merge';
 }
@@ -37,6 +38,7 @@ function loadCentralData(): CentralSyncData {
           steamData: parsed.steamData || {},
           poPrices: parsed.poPrices || {},
           avgPrices: parsed.avgPrices || {},
+          utilityData: parsed.utilityData || {},
           rowCount: parsed.entries.length,
           mergeMode: parsed.mergeMode || 'replace',
         };
@@ -130,14 +132,16 @@ async function syncServerFromSpreadsheet(overrideUrl?: string): Promise<boolean>
       const steamChanged = JSON.stringify(centralState.steamData) !== JSON.stringify(parsed.steamData || {});
       const poChanged = JSON.stringify(centralState.poPrices || {}) !== JSON.stringify(parsed.poPrices || {});
       const avgChanged = JSON.stringify(centralState.avgPrices || {}) !== JSON.stringify(parsed.avgPrices || {});
+      const utilityChanged = JSON.stringify(centralState.utilityData || {}) !== JSON.stringify(parsed.utilityData || {});
       const isInitial = centralState.entries.length === 0;
 
-      if (rowCountChanged || kgChanged || hargaChanged || steamChanged || poChanged || avgChanged || isInitial) {
+      if (rowCountChanged || kgChanged || hargaChanged || steamChanged || poChanged || avgChanged || utilityChanged || isInitial) {
         centralState.sheetUrl = targetUrl;
         centralState.entries = parsed.entries;
         centralState.steamData = parsed.steamData || {};
         centralState.poPrices = parsed.poPrices || {};
         centralState.avgPrices = parsed.avgPrices || {};
+        centralState.utilityData = parsed.utilityData || {};
         centralState.rowCount = parsed.entries.length;
         centralState.lastSyncedAt = new Date().toLocaleString('id-ID');
         centralState.lastUpdated = Date.now();
@@ -185,6 +189,7 @@ async function startServer() {
       steamData: centralState.steamData,
       poPrices: centralState.poPrices || {},
       avgPrices: centralState.avgPrices || {},
+      utilityData: centralState.utilityData || {},
       rowCount: centralState.entries.length,
       mergeMode: centralState.mergeMode,
     });
@@ -201,6 +206,7 @@ async function startServer() {
       steamData: centralState.steamData,
       poPrices: centralState.poPrices || {},
       avgPrices: centralState.avgPrices || {},
+      utilityData: centralState.utilityData || {},
       rowCount: centralState.entries.length,
       lastUpdated: centralState.lastUpdated,
       lastSyncedAt: centralState.lastSyncedAt,
@@ -212,7 +218,7 @@ async function startServer() {
   // Update central sync data (called when a client syncs or updates data)
   app.post('/api/sync/save', (req, res) => {
     try {
-      const { sheetUrl, entries, steamData, poPrices, avgPrices, lastSyncedAt, mergeMode } = req.body;
+      const { sheetUrl, entries, steamData, poPrices, avgPrices, utilityData, lastSyncedAt, mergeMode } = req.body;
 
       const oldKg = centralState.entries.reduce((a, b) => a + (b.konsumsi || 0), 0);
       const oldHarga = centralState.entries.reduce((a, b) => a + (b.totalHarga || 0), 0);
@@ -233,7 +239,8 @@ async function startServer() {
         Math.abs(newHarga - oldHarga) > 1 ||
         JSON.stringify(nextSteam) !== JSON.stringify(centralState.steamData) ||
         (poPrices && JSON.stringify(poPrices) !== JSON.stringify(centralState.poPrices || {})) ||
-        (avgPrices && JSON.stringify(avgPrices) !== JSON.stringify(centralState.avgPrices || {}));
+        (avgPrices && JSON.stringify(avgPrices) !== JSON.stringify(centralState.avgPrices || {})) ||
+        (utilityData && JSON.stringify(utilityData) !== JSON.stringify(centralState.utilityData || {}));
 
       if (typeof sheetUrl === 'string' && sheetUrl.trim()) {
         centralState.sheetUrl = sheetUrl.trim();
@@ -248,6 +255,9 @@ async function startServer() {
       }
       if (avgPrices && typeof avgPrices === 'object') {
         centralState.avgPrices = avgPrices;
+      }
+      if (utilityData && typeof utilityData === 'object') {
+        centralState.utilityData = utilityData;
       }
       if (lastSyncedAt) {
         centralState.lastSyncedAt = lastSyncedAt;
